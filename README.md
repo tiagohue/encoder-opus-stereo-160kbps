@@ -1,3 +1,5 @@
+# Encoder Opus Stereo 160kbps
+
 ## Simular a entrada em estereo:
 
 Como alguns membros do trabalho não possuem dispositivo de entrada de audio estereo, ele será simulado da seguinte forma:
@@ -63,4 +65,4 @@ pulsesrc device=virtual_stereo.monitor \
 ffprobe teste.opus
 ```
 
-4. Altere o dispositivo de saída para um que consiga ouvir e toque o arquivo teste.opus.# encoder-opus-stereo-160kbps
+4. Altere o dispositivo de saída para um que consiga ouvir e toque o arquivo teste.opus.
