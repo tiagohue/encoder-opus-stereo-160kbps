@@ -26,7 +26,7 @@ pactl list short sources
 
 Após ter configurado o dispositivo de saída com sucesso, pode-se testar uma captura de audio simples direcionando-a para um arquivo teste.wav, para evitar microfonia.
 
-OBS: cheque se tem o gst-launch-1.0 com `gst-launch-1.0 --version`. Se não o tiver, instale-o.
+OBS: cheque se tem o gst-launch-1.0 com ```gst-launch-1.0 --version```. Se não o tiver, instale-o.
 
 
 ### Testar captura simples em .wav (opcional)
