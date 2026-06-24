@@ -1,14 +1,14 @@
-class AudioStream:
+class TransmissionController:
     def __init__(self):
         self.running = False
 
-    async def start(self):
+    def start(self):
         self.running = True
         print("Transmissão iniciada")
 
-    async def stop(self):
+    def stop(self):
         self.running = False
-        print("Transmissão encerrada")
+        print("Transmissão parada")
 
-    def is_running(self):
+    def rodando(self):
         return self.running

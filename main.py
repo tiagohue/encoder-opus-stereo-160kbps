@@ -1,29 +1,22 @@
 import asyncio
-from connection_manager import ConnectionManager
-from audio_stream import AudioStream
-from webrtc_client import WebRTCClient
+from signaling_client import SignalingClient
+from webrtc_app import WebRTCApp
+from transmission_controller import TransmissionController
 
 
 async def main():
-    manager = ConnectionManager()
 
-    stream = AudioStream()
+    signaling = SignalingClient("ws://localhost:8765")
+    await signaling.connect()
 
-    client = WebRTCClient("ws://localhost:8765")
+    controller = TransmissionController()
+    webrtc = WebRTCApp(signaling)
 
-    await client.connect()
+    controller.start()
 
-    await manager.create_connection()
+    await webrtc.start()
 
-    await stream.start()
-
-    input("Pressione ENTER para encerrar...")
-
-    await stream.stop()
-
-    await manager.close_connection()
-
-    await client.close()
+    controller.stop()
 
 
 if __name__ == "__main__":
