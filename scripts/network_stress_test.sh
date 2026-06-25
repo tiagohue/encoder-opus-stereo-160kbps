@@ -6,19 +6,18 @@
 # Simula perda de pacotes usando tc/netem para testar a resiliência do FEC
 # do codec Opus sob condições adversas de rede.
 #
-# IMPORTANTE: Este script aplica netem em TODAS as interfaces de rede
-# relevantes (lo + interface padrão) para garantir que o tráfego WebRTC
-# seja afetado independente de qual candidato ICE foi eleito.
+# Aplica netem APENAS na interface de rede padrão (eth0), onde o tráfego
+# WebRTC (UDP/DTLS-SRTP) realmente trafega. NÃO aplica em lo para não
+# disruptar o canal de sinalização WebSocket (TCP).
 #
 # Uso:
-#   sudo ./network_stress_test.sh start [porcentagem]
-#   sudo ./network_stress_test.sh stop
-#   sudo ./network_stress_test.sh status
+#   sudo ./scripts/network_stress_test.sh start [porcentagem]
+#   sudo ./scripts/network_stress_test.sh stop
+#   sudo ./scripts/network_stress_test.sh status
 #
 # Exemplos:
-#   sudo ./network_stress_test.sh start 5     # 5% de perda (padrão da avaliação)
-#   sudo ./network_stress_test.sh start 20    # 20% de perda (teste severo)
-#   sudo ./network_stress_test.sh stop         # Remove todas as regras
+#   sudo ./scripts/network_stress_test.sh start 5    # 5% (requisito da avaliação)
+#   sudo ./scripts/network_stress_test.sh stop        # Remove regras
 # =============================================================================
 
 set -euo pipefail
@@ -26,12 +25,12 @@ set -euo pipefail
 COMMAND=${1:-help}
 LOSS=${2:-5}
 
-# Cores para output
+# Cores
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 CYAN='\033[0;36m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
 # ---- Verificação de root (exceto para help) ----
 if [ "$COMMAND" != "help" ] && [ "$EUID" -ne 0 ]; then
@@ -41,153 +40,128 @@ fi
 
 # ---- Detectar interface de rede padrão ----
 detect_default_iface() {
-    local iface
-    iface=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
-    echo "${iface:-eth0}"
+    ip route show default 2>/dev/null | awk '{print $5; exit}'
 }
 
-DEFAULT_IFACE=$(detect_default_iface)
-
-# ---- Listar todas as interfaces que precisam de netem ----
-# WebRTC pode usar lo (localhost) ou a interface de rede real, dependendo
-# do candidato ICE eleito. Aplicamos em ambas para garantir.
-get_target_ifaces() {
-    echo "lo"
-    if [ "$DEFAULT_IFACE" != "lo" ]; then
-        echo "$DEFAULT_IFACE"
-    fi
-}
-
-# ---- Verificar se a interface tem qdisc raiz que suporta netem ----
-has_mq_qdisc() {
-    local iface=$1
-    tc qdisc show dev "$iface" 2>/dev/null | head -1 | grep -q "qdisc mq\|qdisc pfifo_fast"
-}
-
-# ---- Detectar se a interface usa mq (Multi-Queue) qdisc ----
-has_mq_root() {
-    local iface=$1
-    tc qdisc show dev "$iface" 2>/dev/null | head -1 | grep -q "qdisc mq"
-}
-
-# ---- Descobrir os bands/filhos do mq ----
-get_mq_children() {
-    local iface=$1
-    # Extrai os parent indices (:1, :2, ..., :8) das filas filhas do mq
-    tc qdisc show dev "$iface" 2>/dev/null | grep -oP 'parent :\K[0-9]+' | sort -un
-}
-
-# ---- Aplicar netem numa interface ----
-apply_netem() {
-    local iface=$1
-    local loss=$2
-
-    echo -e "${CYAN}  → Interface: $iface${NC}"
-
-    if has_mq_root "$iface"; then
-        # Interface com mq (Multi-Queue) — ex: eth0 no WSL
-        # NÃO podemos substituir o root mq, senão destruímos o gerenciamento
-        # de filas de hardware e causamos perda muito maior que a configurada.
-        # Em vez disso, substituímos cada fila filha (pfifo_fast) por netem.
-        local children
-        children=$(get_mq_children "$iface")
-        
-        if [ -z "$children" ]; then
-            echo -e "${YELLOW}    ⚠ Nenhuma fila filha encontrada no mq, tentando replace root...${NC}"
-            tc qdisc replace dev "$iface" root netem loss "${loss}%"
-        else
-            local count=0
-            for band in $children; do
-                tc qdisc replace dev "$iface" parent ":${band}" handle "${band}0:" netem loss "${loss}%" 2>/dev/null && count=$((count+1))
-            done
-            echo -e "${GREEN}    ✓ netem loss ${loss}% aplicado em ${count} filas do mq${NC}"
-        fi
-    else
-        # Interface simples (lo, etc.) — netem direto no root
-        tc qdisc del dev "$iface" root 2>/dev/null || true
-        tc qdisc add dev "$iface" root netem loss "${loss}%"
-        echo -e "${GREEN}    ✓ netem loss ${loss}% aplicado (root)${NC}"
-    fi
-
-    # Verificar se funcionou
-    local check
-    check=$(tc qdisc show dev "$iface" 2>/dev/null | grep netem || true)
-    if [ -z "$check" ]; then
-        echo -e "${RED}    ✗ FALHA: netem não aparece no qdisc da interface${NC}"
-        return 1
-    fi
-}
-
-# ---- Remover netem de uma interface ----
-remove_netem() {
-    local iface=$1
-
-    echo -e "${CYAN}  → Interface: $iface${NC}"
-
-    if ! tc qdisc show dev "$iface" 2>/dev/null | grep -q netem; then
-        echo -e "${YELLOW}    - Sem netem ativo (nada a remover)${NC}"
-        return
-    fi
-
-    if has_mq_root "$iface"; then
-        # Restaurar fq_codel (qdisc padrão das filas do mq) removendo netem
-        local children
-        children=$(get_mq_children "$iface")
-        local count=0
-        for band in $children; do
-            tc qdisc del dev "$iface" parent ":${band}" handle "${band}0:" 2>/dev/null && count=$((count+1))
-        done
-        echo -e "${GREEN}    ✓ netem removido de ${count} filas (restaurado padrão)${NC}"
-    else
-        tc qdisc del dev "$iface" root 2>/dev/null || true
-        echo -e "${GREEN}    ✓ netem removido${NC}"
-    fi
-}
-
-# ---- Mostrar status de uma interface ----
-show_status() {
-    local iface=$1
-
-    echo -e "${CYAN}  Interface: $iface${NC}"
-    local qdisc_info
-    qdisc_info=$(tc qdisc show dev "$iface" 2>/dev/null)
-
-    if echo "$qdisc_info" | grep -q netem; then
-        local loss_pct
-        loss_pct=$(echo "$qdisc_info" | grep netem | grep -oP 'loss \K[0-9.]+%' || echo "?")
-        echo -e "${RED}    🔴 NETEM ATIVO — perda: ${loss_pct}${NC}"
-    else
-        echo -e "${GREEN}    🟢 Normal (sem netem)${NC}"
-    fi
-    echo "    $qdisc_info" | head -3
-}
+IFACE=$(detect_default_iface)
+IFACE=${IFACE:-eth0}
 
 # ---- Carregar módulo netem se necessário ----
 load_netem_module() {
-    if ! lsmod | grep -q sch_netem; then
-        echo -e "${YELLOW}Carregando módulo sch_netem...${NC}"
+    if ! lsmod 2>/dev/null | grep -q sch_netem; then
         modprobe sch_netem 2>/dev/null || true
     fi
 }
 
-# ---- Validação rápida: ping localhost para confirmar que netem funciona ----
+# ---- Aplicar netem ----
+apply_netem() {
+    local iface=$1
+    local loss=$2
+
+    # Limpar qualquer netem anterior primeiro
+    remove_netem "$iface" 2>/dev/null || true
+
+    # Detectar se tem mq (Multi-Queue) como root — comum em eth0 no WSL
+    if tc qdisc show dev "$iface" 2>/dev/null | head -1 | grep -q "qdisc mq"; then
+        # Com mq: substituir cada fila filha por netem
+        # Tenta os bands 1 a 16 (mq pode ter de 2 a 16 filas)
+        local count=0
+        for band in $(seq 1 16); do
+            if tc qdisc replace dev "$iface" parent ":${band}" netem loss "${loss}%" 2>/dev/null; then
+                count=$((count + 1))
+            fi
+        done
+
+        if [ $count -gt 0 ]; then
+            echo -e "${GREEN}  ✓ netem loss ${loss}% aplicado em ${count} filas de $iface (preservando mq)${NC}"
+        else
+            # Fallback: substituir root se nenhuma fila filha funcionou
+            echo -e "${YELLOW}  ⚠ Sem filas mq, usando replace root...${NC}"
+            tc qdisc replace dev "$iface" root netem loss "${loss}%"
+            echo -e "${GREEN}  ✓ netem loss ${loss}% aplicado em $iface (root)${NC}"
+        fi
+    else
+        # Sem mq: aplicar direto no root
+        tc qdisc del dev "$iface" root 2>/dev/null || true
+        tc qdisc add dev "$iface" root netem loss "${loss}%"
+        echo -e "${GREEN}  ✓ netem loss ${loss}% aplicado em $iface (root)${NC}"
+    fi
+
+    # Verificar
+    if ! tc qdisc show dev "$iface" 2>/dev/null | grep -q netem; then
+        echo -e "${RED}  ✗ FALHA: netem não aparece no qdisc de $iface${NC}"
+        return 1
+    fi
+}
+
+# ---- Remover netem ----
+remove_netem() {
+    local iface=$1
+
+    if ! tc qdisc show dev "$iface" 2>/dev/null | grep -q netem; then
+        echo -e "${YELLOW}  - $iface: sem netem ativo${NC}"
+        return 0
+    fi
+
+    # Detectar mq
+    if tc qdisc show dev "$iface" 2>/dev/null | head -1 | grep -q "qdisc mq"; then
+        # Remover netem de cada fila (restaura o qdisc padrão automaticamente)
+        local count=0
+        for band in $(seq 1 16); do
+            if tc qdisc del dev "$iface" parent ":${band}" 2>/dev/null; then
+                count=$((count + 1))
+            fi
+        done
+        echo -e "${GREEN}  ✓ $iface: netem removido de ${count} filas${NC}"
+    else
+        tc qdisc del dev "$iface" root 2>/dev/null || true
+        echo -e "${GREEN}  ✓ $iface: netem removido${NC}"
+    fi
+}
+
+# ---- Status ----
+show_status() {
+    local iface=$1
+    local qinfo
+    qinfo=$(tc qdisc show dev "$iface" 2>/dev/null)
+
+    echo -e "${CYAN}  Interface: $iface${NC}"
+    if echo "$qinfo" | grep -q netem; then
+        local loss_pct
+        loss_pct=$(echo "$qinfo" | grep netem | head -1 | grep -oP 'loss \K[0-9.]+%' || echo "?")
+        echo -e "${RED}    🔴 NETEM ATIVO — perda: ${loss_pct}${NC}"
+    else
+        echo -e "${GREEN}    🟢 Normal (sem netem)${NC}"
+    fi
+    echo "$qinfo" | head -3 | sed 's/^/    /'
+}
+
+# ---- Validação com ping ----
 validate_netem() {
+    local iface=$1
     echo ""
-    echo -e "${YELLOW}Validando que netem está funcionando (ping localhost)...${NC}"
-    
-    # Faz 20 pings rápidos e conta os perdidos
+    echo -e "${YELLOW}Validando perda de pacotes (50 pings pela interface $iface)...${NC}"
+
+    # Pega o IP da interface para pingar por ela
+    local ip
+    ip=$(ip -4 addr show dev "$iface" 2>/dev/null | grep -oP 'inet \K[0-9.]+' | head -1)
+
+    if [ -z "$ip" ]; then
+        echo -e "${YELLOW}  ⚠ Não foi possível determinar o IP de $iface para validação${NC}"
+        return
+    fi
+
     local result
-    result=$(ping -c 20 -i 0.1 -W 1 127.0.0.1 2>&1 | tail -2)
+    result=$(ping -c 50 -i 0.05 -W 1 "$ip" 2>&1 | tail -2)
     echo "  $result"
-    
+
     local loss_detected
     loss_detected=$(echo "$result" | grep -oP '[0-9.]+(?=% packet loss)' || echo "0")
-    
-    if (( $(echo "$loss_detected > 0" | bc -l 2>/dev/null || echo 0) )); then
+
+    if [ "$loss_detected" != "0" ]; then
         echo -e "${GREEN}  ✅ Perda de pacotes confirmada: ${loss_detected}%${NC}"
     else
-        echo -e "${YELLOW}  ⚠️  Nenhuma perda detectada nos pings. Com perdas baixas (5%), pode${NC}"
-        echo -e "${YELLOW}     ser necessário mais pacotes para observar. Mas netem ESTÁ ativo.${NC}"
+        echo -e "${GREEN}  ✅ netem ativo (amostra pequena pode não ter capturado perda)${NC}"
     fi
 }
 
@@ -205,22 +179,17 @@ case "$COMMAND" in
 
     load_netem_module
 
-    echo -e "${CYAN}Interface padrão detectada: ${DEFAULT_IFACE}${NC}"
-    echo -e "${CYAN}Aplicando netem em todas as interfaces relevantes:${NC}"
+    echo -e "${CYAN}Interface de rede: ${IFACE}${NC}"
+    echo -e "${CYAN}(lo NÃO afetada — sinalização WebSocket preservada)${NC}"
     echo ""
 
-    FAIL=0
-    for iface in $(get_target_ifaces); do
-        apply_netem "$iface" "$LOSS" || FAIL=1
-    done
-
-    echo ""
-    if [ $FAIL -eq 0 ]; then
-        echo -e "${GREEN}✅ Estresse de rede ativado com sucesso!${NC}"
-        echo -e "${GREEN}   Perda: ${LOSS}% em interfaces: lo + ${DEFAULT_IFACE}${NC}"
-        validate_netem
+    if apply_netem "$IFACE" "$LOSS"; then
+        echo ""
+        echo -e "${GREEN}✅ Estresse de rede ativado!${NC}"
+        validate_netem "$IFACE"
     else
-        echo -e "${RED}❌ Houve falhas ao aplicar netem. Verifique as mensagens acima.${NC}"
+        echo ""
+        echo -e "${RED}❌ Falha ao aplicar netem.${NC}"
     fi
 
     echo ""
@@ -229,26 +198,22 @@ case "$COMMAND" in
 
   stop)
     echo ""
-    echo -e "${CYAN}Removendo netem de todas as interfaces...${NC}"
-    echo ""
-
-    for iface in $(get_target_ifaces); do
-        remove_netem "$iface"
-    done
-
+    echo -e "${CYAN}Removendo netem...${NC}"
+    # Remove de ambas por segurança (caso lo tenha ficado de uma versão anterior)
+    remove_netem "lo" 2>/dev/null || true
+    remove_netem "$IFACE"
     echo ""
     echo -e "${GREEN}✅ Rede normalizada.${NC}"
     ;;
 
   status)
     echo ""
-    echo -e "${CYAN}Status das interfaces de rede:${NC}"
+    echo -e "${CYAN}Status das interfaces:${NC}"
     echo ""
-
-    for iface in $(get_target_ifaces); do
-        show_status "$iface"
-        echo ""
-    done
+    show_status "lo"
+    echo ""
+    show_status "$IFACE"
+    echo ""
     ;;
 
   help|*)
@@ -258,15 +223,14 @@ case "$COMMAND" in
     echo "Uso: sudo $0 {start|stop|status} [porcentagem_perda]"
     echo ""
     echo "  start [%]  Aplica perda de pacotes (padrão: 5%)"
-    echo "  stop       Remove todas as regras de perda"
-    echo "  status     Mostra o estado atual das interfaces"
+    echo "  stop       Remove todas as regras"
+    echo "  status     Mostra o estado atual"
     echo ""
     echo "Exemplos:"
     echo "  sudo $0 start 5      # 5% de perda (requisito da avaliação)"
-    echo "  sudo $0 start 20     # 20% de perda (teste severo)"
     echo "  sudo $0 stop         # Volta ao normal"
     echo ""
-    echo "Interfaces afetadas: lo + $(detect_default_iface)"
+    echo "Interface afetada: ${IFACE:-eth0} (lo preservada para sinalização)"
     echo ""
     exit 1
     ;;

@@ -79,7 +79,7 @@ class OpusEncoder:
                 f"! audio/x-raw,rate=48000,channels=2,format=S16LE"
             )
 
-        fec_str = "" if self.disable_fec else "inband-fec=true packet-loss-percentage=5 "
+        fec_str = "" if self.disable_fec else "inband-fec=true packet-loss-percentage=25 "
         
         pipeline_str = (
             f"{source_str} "
