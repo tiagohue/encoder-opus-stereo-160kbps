@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Receptor WebRTC — Encoder Opus Stereo</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: #0f0f1a;
+            color: #e0e0e0;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 2rem;
+        }
+        h1 {
+            font-size: 1.6rem;
+            font-weight: 600;
+            margin-bottom: 0.5rem;
+            background: linear-gradient(135deg, #667eea, #764ba2);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .subtitle {
+            color: #888;
+            font-size: 0.9rem;
+            margin-bottom: 2rem;
+        }
+        .card {
+            background: #1a1a2e;
+            border: 1px solid #2a2a4a;
+            border-radius: 12px;
+            padding: 1.5rem;
+            width: 100%;
+            max-width: 600px;
+            margin-bottom: 1rem;
+        }
+        .card h2 {
+            font-size: 1rem;
+            color: #aaa;
+            margin-bottom: 1rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        /* Status indicator */
+        .status {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            padding: 0.75rem 1rem;
+            border-radius: 8px;
+            background: #12121f;
+            margin-bottom: 0.75rem;
+        }
+        .status-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .status-dot.disconnected { background: #666; }
+        .status-dot.connecting { background: #f0ad4e; animation: pulse 1s infinite; }
+        .status-dot.connected { background: #5cb85c; }
+        .status-dot.error { background: #d9534f; }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.4; }
+        }
+        .status-text {
+            font-size: 0.9rem;
+        }
+        /* Controls */
+        .controls {
+            display: flex;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+        }
+        input[type="text"] {
+            flex: 1;
+            min-width: 200px;
+            padding: 0.6rem 1rem;
+            background: #12121f;
+            border: 1px solid #333;
+            border-radius: 8px;
+            color: #e0e0e0;
+            font-size: 0.9rem;
+            outline: none;
+        }
+        input[type="text"]:focus {
+            border-color: #667eea;
+        }
+        button {
+            padding: 0.6rem 1.5rem;
+            border: none;
+            border-radius: 8px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .btn-connect {
+            background: linear-gradient(135deg, #667eea, #764ba2);
+            color: white;
+        }
+        .btn-connect:hover { opacity: 0.9; transform: translateY(-1px); }
+        .btn-connect:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+        .btn-disconnect {
+            background: #d9534f;
+            color: white;
+        }
+        .btn-disconnect:hover { opacity: 0.9; }
+        /* Audio meters */
+        .meters {
+            display: flex;
+            gap: 1.5rem;
+            justify-content: center;
+            align-items: flex-end;
+            height: 180px;
+            padding: 1rem;
+        }
+        .meter {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 0.5rem;
+        }
+        .meter-bar-container {
+            width: 40px;
+            height: 150px;
+            background: #12121f;
+            border-radius: 6px;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column-reverse;
+            border: 1px solid #2a2a4a;
+        }
+        .meter-bar {
+            width: 100%;
+            transition: height 0.05s linear;
+            border-radius: 0 0 5px 5px;
+        }
+        .meter-bar.left {
+            background: linear-gradient(to top, #5cb85c, #f0ad4e, #d9534f);
+        }
+        .meter-bar.right {
+            background: linear-gradient(to top, #667eea, #764ba2, #d9534f);
+        }
+        .meter-label {
+            font-size: 0.8rem;
+            color: #888;
+            font-weight: 600;
+        }
+        /* Stats panel */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 0.75rem;
+        }
+        .stat-box {
+            background: #12121f;
+            border: 1px solid #2a2a4a;
+            border-radius: 8px;
+            padding: 0.75rem 1rem;
+            text-align: center;
+        }
+        .stat-box.highlight {
+            grid-column: 1 / -1;
+            border-color: #667eea44;
+        }
+        .stat-label {
+            font-size: 0.7rem;
+            color: #888;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin-bottom: 0.25rem;
+        }
+        .stat-value {
+            font-size: 1.6rem;
+            font-weight: 700;
+            font-family: 'Consolas', 'Monaco', monospace;
+            color: #e0e0e0;
+            line-height: 1.2;
+        }
+        .stat-value.good { color: #5cb85c; }
+        .stat-value.warn { color: #f0ad4e; }
+        .stat-value.bad  { color: #d9534f; }
+        .stat-unit {
+            font-size: 0.75rem;
+            font-weight: 400;
+            color: #888;
+            margin-left: 2px;
+        }
+        .stat-target {
+            font-size: 0.65rem;
+            color: #555;
+            margin-top: 2px;
+        }
+        .latency-bar-container {
+            width: 100%;
+            height: 6px;
+            background: #0a0a14;
+            border-radius: 3px;
+            margin-top: 0.5rem;
+            overflow: hidden;
+        }
+        .latency-bar {
+            height: 100%;
+            border-radius: 3px;
+            transition: width 0.3s ease, background 0.3s ease;
+            background: #5cb85c;
+        }
+        /* Log */
+        .log {
+            font-family: 'Consolas', 'Monaco', monospace;
+            font-size: 0.75rem;
+            background: #0a0a14;
+            border-radius: 8px;
+            padding: 1rem;
+            height: 200px;
+            overflow-y: auto;
+            line-height: 1.6;
+        }
+        .log-entry { margin-bottom: 2px; }
+        .log-time { color: #555; }
+        .log-info { color: #5cb85c; }
+        .log-warn { color: #f0ad4e; }
+        .log-error { color: #d9534f; }
+        /* Input group */
+        .input-group {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+            margin-bottom: 0.75rem;
+        }
+        .input-group label {
+            font-size: 0.8rem;
+            color: #888;
+        }
+        .input-row {
+            display: flex;
+            gap: 0.75rem;
+        }
+    </style>
+</head>
+<body>
+    <h1>🎧 Receptor WebRTC — Opus Stereo</h1>
+    <p class="subtitle">Teste de recepção de áudio do encoder</p>
+    <!-- Connection -->
+    <div class="card">
+        <h2>Conexão</h2>
+        <div class="input-group">
+            <label>Servidor de sinalização</label>
+            <div class="input-row">
+                <input type="text" id="serverUrl" value="ws://localhost:8443" placeholder="ws://host:porta">
+                <input type="text" id="roomName" value="radio-encoder" placeholder="nome da sala" style="max-width: 160px;">
+            </div>
+        </div>
+        <div class="controls">
+            <button class="btn-connect" id="btnConnect" onclick="connect()">Conectar</button>
+            <button class="btn-disconnect" id="btnDisconnect" onclick="disconnect()" style="display:none;">Desconectar</button>
+        </div>
+    </div>
+    <!-- Status -->
+    <div class="card">
+        <h2>Status</h2>
+        <div class="status">
+            <div class="status-dot disconnected" id="wsStatus"></div>
+            <span class="status-text">WebSocket: <span id="wsStatusText">Desconectado</span></span>
+        </div>
+        <div class="status">
+            <div class="status-dot disconnected" id="rtcStatus"></div>
+            <span class="status-text">WebRTC: <span id="rtcStatusText">Desconectado</span></span>
+        </div>
+        <div class="status">
+            <div class="status-dot disconnected" id="audioStatus"></div>
+            <span class="status-text">Áudio: <span id="audioStatusText">Sem áudio</span></span>
+        </div>
+    </div>
+    <!-- Audio Meters -->
+    <div class="card">
+        <h2>Nível de Áudio (L / R)</h2>
+        <div class="meters">
+            <div class="meter">
+                <div class="meter-bar-container">
+                    <div class="meter-bar left" id="meterL" style="height: 0%"></div>
+                </div>
+                <span class="meter-label">L</span>
+            </div>
+            <div class="meter">
+                <div class="meter-bar-container">
+                    <div class="meter-bar right" id="meterR" style="height: 0%"></div>
+                </div>
+                <span class="meter-label">R</span>
+            </div>
+        </div>
+        <audio id="audioPlayer" autoplay></audio>
+    </div>
+    <!-- WebRTC Stats -->
+    <div class="card" id="statsCard" style="display:none;">
+        <h2>📊 Estatísticas WebRTC (Tempo Real)</h2>
+        <div class="stats-grid">
+            <div class="stat-box highlight">
+                <div class="stat-label">Latência (RTT)</div>
+                <div class="stat-value" id="statRtt">—<span class="stat-unit">ms</span></div>
+                <div class="stat-target">Alvo: &lt; 150 ms</div>
+                <div class="latency-bar-container">
+                    <div class="latency-bar" id="latencyBar" style="width: 0%"></div>
+                </div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-label">Jitter</div>
+                <div class="stat-value" id="statJitter">—<span class="stat-unit">ms</span></div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-label">Perda de Pacotes (instantânea)</div>
+                <div class="stat-value" id="statLoss">—<span class="stat-unit">%</span></div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-label">Codec</div>
+                <div class="stat-value" id="statCodec" style="font-size:1.1rem;">—</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-label">Bitrate Recebido</div>
+                <div class="stat-value" id="statBitrate">—<span class="stat-unit">kbps</span></div>
+            </div>
+        </div>
+    </div>
+    <!-- Log -->
+    <div class="card">
+        <h2>Log</h2>
+        <div class="log" id="logBox"></div>
+    </div>
+    <script>
+        let ws = null;
+        let pc = null;
+        let audioCtx = null;
+        let analyserL = null;
+        let analyserR = null;
+        let animFrameId = null;
+        let statsIntervalId = null;
+        let prevBytesReceived = 0;
+        let prevTimestamp = 0;
+        let prevPacketsReceived = 0;
+        let prevPacketsLost = 0;
+        // --- Logging ---
+        function addLog(msg, level = 'info') {
+            const box = document.getElementById('logBox');
+            const time = new Date().toLocaleTimeString('pt-BR');
+            const entry = document.createElement('div');
+            entry.className = 'log-entry';
+            entry.innerHTML = `<span class="log-time">${time}</span> <span class="log-${level}">${msg}</span>`;
+            box.appendChild(entry);
+            box.scrollTop = box.scrollHeight;
+        }
+        // --- Status helpers ---
+        function setStatus(id, state, text) {
+            const dot = document.getElementById(id);
+            dot.className = 'status-dot ' + state;
+            document.getElementById(id + 'Text').textContent = text;
+        }
+        // --- Connect ---
+        function connect() {
+            const url = document.getElementById('serverUrl').value;
+            const room = document.getElementById('roomName').value;
+            addLog(`Conectando a ${url}...`);
+            setStatus('wsStatus', 'connecting', 'Conectando...');
+            ws = new WebSocket(url);
+            ws.onopen = () => {
+                addLog('WebSocket conectado', 'info');
+                setStatus('wsStatus', 'connected', 'Conectado');
+                document.getElementById('btnConnect').style.display = 'none';
+                document.getElementById('btnDisconnect').style.display = '';
+                // Join room
+                ws.send(JSON.stringify({ type: 'join', room: room }));
+                addLog(`Entrando na sala "${room}"...`);
+            };
+            ws.onmessage = async (event) => {
+                const msg = JSON.parse(event.data);
+                switch (msg.type) {
+                    case 'joined':
+                        addLog(`Na sala "${msg.room}" (${msg.peers} peers)`);
+                        // Tell the encoder we're ready to receive an offer
+                        ws.send(JSON.stringify({ type: 'ready' }));
+                        addLog('Sinal "ready" enviado — aguardando SDP offer do encoder...');
+                        break;
+                    case 'peer-joined':
+                        addLog(`Novo peer na sala (${msg.peers} peers)`);
+                        break;
+                    case 'offer':
+                        addLog('SDP Offer recebido — criando Answer...');
+                        await handleOffer(msg.sdp);
+                        break;
+                    case 'answer':
+                        addLog('SDP Answer recebido');
+                        if (pc) {
+                            await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+                        }
+                        break;
+                    case 'candidate':
+                        if (pc && msg.ice) {
+                            try {
+                                await pc.addIceCandidate(new RTCIceCandidate({
+                                    candidate: msg.ice.candidate,
+                                    sdpMLineIndex: msg.ice.sdpMLineIndex,
+                                }));
+                                addLog('ICE candidate remoto adicionado');
+                            } catch (e) {
+                                addLog(`Erro ao adicionar ICE: ${e.message}`, 'warn');
+                            }
+                        }
+                        break;
+                    case 'peer-left':
+                        addLog(`Peer saiu (${msg.peers} restantes)`, 'warn');
+                        break;
+                }
+            };
+            ws.onclose = () => {
+                addLog('WebSocket desconectado', 'warn');
+                setStatus('wsStatus', 'disconnected', 'Desconectado');
+                document.getElementById('btnConnect').style.display = '';
+                document.getElementById('btnDisconnect').style.display = 'none';
+            };
+            ws.onerror = (err) => {
+                addLog('Erro no WebSocket', 'error');
+                setStatus('wsStatus', 'error', 'Erro');
+            };
+        }
+        // --- Handle SDP Offer from encoder ---
+        async function handleOffer(sdp) {
+            // Create peer connection
+            pc = new RTCPeerConnection({
+                iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+            });
+            // Monitor connection state
+            pc.onconnectionstatechange = () => {
+                const state = pc.connectionState;
+                addLog(`WebRTC state: ${state}`);
+                const stateMap = {
+                    'new': ['disconnected', 'Novo'],
+                    'connecting': ['connecting', 'Conectando...'],
+                    'connected': ['connected', 'Conectado'],
+                    'disconnected': ['error', 'Desconectado'],
+                    'failed': ['error', 'Falhou'],
+                    'closed': ['disconnected', 'Fechado'],
+                };
+                const [s, t] = stateMap[state] || ['disconnected', state];
+                setStatus('rtcStatus', s, t);
+            };
+            // Monitor ICE state
+            pc.oniceconnectionstatechange = () => {
+                addLog(`ICE state: ${pc.iceConnectionState}`);
+            };
+            // Send ICE candidates to encoder
+            pc.onicecandidate = (event) => {
+                if (event.candidate) {
+                    ws.send(JSON.stringify({
+                        type: 'candidate',
+                        ice: {
+                            candidate: event.candidate.candidate,
+                            sdpMLineIndex: event.candidate.sdpMLineIndex,
+                        }
+                    }));
+                    addLog('ICE candidate local enviado');
+                }
+            };
+            // Handle incoming audio track
+            pc.ontrack = (event) => {
+                addLog('🎵 Track de áudio recebida!', 'info');
+                setStatus('audioStatus', 'connected', 'Recebendo áudio');
+                const audioEl = document.getElementById('audioPlayer');
+                audioEl.srcObject = event.streams[0];
+                audioEl.play().catch(e => {
+                    addLog('Autoplay bloqueado — clique na página para ativar', 'warn');
+                });
+                // Setup audio analysis for meters
+                setupAudioMeters(event.streams[0]);
+                // Start WebRTC stats polling
+                startStatsPolling();
+            };
+            // Set remote offer
+            await pc.setRemoteDescription({ type: 'offer', sdp: sdp });
+            addLog('SDP Offer aplicado como remote description');
+            setStatus('rtcStatus', 'connecting', 'Negociando...');
+            // Create and send answer
+            const answer = await pc.createAnswer();
+            
+            // Mangling SDP Answer to force stereo=1 and useinbandfec=1 on the receiver side
+            let mangledSdp = answer.sdp;
+            mangledSdp = mangledSdp.replace(/sprop-stereo=0/g, 'sprop-stereo=1');
+            
+            const opusParams = 'stereo=1; sprop-stereo=1; useinbandfec=1';
+            
+            if (mangledSdp.includes('a=fmtp:111') && !mangledSdp.includes('stereo=1')) {
+                mangledSdp = mangledSdp.replace(/(a=fmtp:111[^\r\n]*)/, '$1; ' + opusParams);
+            } else if (!mangledSdp.includes('a=fmtp:111') && mangledSdp.includes('a=rtpmap:111')) {
+                mangledSdp = mangledSdp.replace(/(a=rtpmap:111 opus\/48000\/2\r?\n)/, '$1a=fmtp:111 ' + opusParams + '\r\n');
+            }
+            // Garantir useinbandfec mesmo se stereo já estava presente
+            if (!mangledSdp.includes('useinbandfec=1') && mangledSdp.includes('a=fmtp:111')) {
+                mangledSdp = mangledSdp.replace(/(a=fmtp:111[^\r\n]*)/, '$1; useinbandfec=1');
+            }
+            
+            const mangledAnswer = new RTCSessionDescription({ type: answer.type, sdp: mangledSdp });
+            await pc.setLocalDescription(mangledAnswer);
+
+            ws.send(JSON.stringify({
+                type: 'answer',
+                sdp: mangledAnswer.sdp,
+            }));
+            addLog('SDP Answer enviado');
+        }
+        // --- Audio Level Meters ---
+        function setupAudioMeters(stream) {
+            try {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                const source = audioCtx.createMediaStreamSource(stream);
+                // Split stereo channels
+                const splitter = audioCtx.createChannelSplitter(2);
+                source.connect(splitter);
+                analyserL = audioCtx.createAnalyser();
+                analyserR = audioCtx.createAnalyser();
+                analyserL.fftSize = 256;
+                analyserR.fftSize = 256;
+                splitter.connect(analyserL, 0);
+                splitter.connect(analyserR, 1);
+                updateMeters();
+                addLog('Medidores de áudio ativos');
+            } catch (e) {
+                addLog(`Erro ao criar medidores: ${e.message}`, 'warn');
+            }
+        }
+        function updateMeters() {
+            if (!analyserL || !analyserR) return;
+            const dataL = new Uint8Array(analyserL.frequencyBinCount);
+            const dataR = new Uint8Array(analyserR.frequencyBinCount);
+            analyserL.getByteFrequencyData(dataL);
+            analyserR.getByteFrequencyData(dataR);
+            // Calculate RMS-like level
+            const levelL = Math.sqrt(dataL.reduce((s, v) => s + v * v, 0) / dataL.length) / 255 * 100;
+            const levelR = Math.sqrt(dataR.reduce((s, v) => s + v * v, 0) / dataR.length) / 255 * 100;
+            document.getElementById('meterL').style.height = levelL + '%';
+            document.getElementById('meterR').style.height = levelR + '%';
+            animFrameId = requestAnimationFrame(updateMeters);
+        }
+        // --- WebRTC Stats Polling ---
+        function startStatsPolling() {
+            document.getElementById('statsCard').style.display = '';
+            prevBytesReceived = 0;
+            prevTimestamp = 0;
+            statsIntervalId = setInterval(pollStats, 1000);
+            addLog('📊 Polling de estatísticas WebRTC iniciado (1s)');
+        }
+
+        async function pollStats() {
+            if (!pc) return;
+            try {
+                const stats = await pc.getStats();
+                let rtt = null;
+                let jitter = null;
+                let packetsReceived = 0;
+                let packetsLost = 0;
+                let bytesReceived = 0;
+                let codecId = null;
+                let codecName = null;
+                let timestamp = 0;
+
+                stats.forEach(report => {
+                    // Inbound RTP stream (audio we're receiving)
+                    if (report.type === 'inbound-rtp' && report.kind === 'audio') {
+                        jitter = report.jitter;
+                        packetsReceived = report.packetsReceived || 0;
+                        packetsLost = report.packetsLost || 0;
+                        bytesReceived = report.bytesReceived || 0;
+                        timestamp = report.timestamp;
+                        codecId = report.codecId;
+                    }
+                    // ICE candidate pair (for RTT)
+                    if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+                        if (report.currentRoundTripTime != null) {
+                            rtt = report.currentRoundTripTime * 1000; // s → ms
+                        }
+                    }
+                });
+
+                // Resolve codec name
+                if (codecId) {
+                    stats.forEach(report => {
+                        if (report.id === codecId && report.type === 'codec') {
+                            codecName = report.mimeType || 'unknown';
+                        }
+                    });
+                }
+
+                // --- Update UI ---
+
+                // RTT
+                const rttEl = document.getElementById('statRtt');
+                const barEl = document.getElementById('latencyBar');
+                if (rtt !== null) {
+                    const rttRounded = rtt.toFixed(1);
+                    let colorClass = 'good';
+                    if (rtt > 150) colorClass = 'bad';
+                    else if (rtt > 80) colorClass = 'warn';
+                    rttEl.className = 'stat-value ' + colorClass;
+                    rttEl.innerHTML = rttRounded + '<span class="stat-unit">ms</span>';
+                    // Bar: 0-300ms range, capped at 100%
+                    const barPct = Math.min(rtt / 300 * 100, 100);
+                    barEl.style.width = barPct + '%';
+                    barEl.style.background = colorClass === 'good' ? '#5cb85c'
+                                           : colorClass === 'warn' ? '#f0ad4e' : '#d9534f';
+                } else {
+                    rttEl.innerHTML = '—<span class="stat-unit">ms</span>';
+                    rttEl.className = 'stat-value';
+                    barEl.style.width = '0%';
+                }
+
+                // Jitter
+                const jitterEl = document.getElementById('statJitter');
+                if (jitter !== null) {
+                    const jitterMs = (jitter * 1000).toFixed(1);
+                    let jColor = 'good';
+                    if (jitter * 1000 > 30) jColor = 'bad';
+                    else if (jitter * 1000 > 10) jColor = 'warn';
+                    jitterEl.className = 'stat-value ' + jColor;
+                    jitterEl.innerHTML = jitterMs + '<span class="stat-unit">ms</span>';
+                }
+
+                // Packet loss (instantaneous — per-second delta)
+                const lossEl = document.getElementById('statLoss');
+                if (prevPacketsReceived > 0) {
+                    const deltaReceived = packetsReceived - prevPacketsReceived;
+                    const deltaLost = packetsLost - prevPacketsLost;
+                    const deltaTotal = deltaReceived + deltaLost;
+                    if (deltaTotal > 0) {
+                        const lossPct = (deltaLost / deltaTotal * 100).toFixed(1);
+                        let lColor = 'good';
+                        if (lossPct > 5) lColor = 'bad';
+                        else if (lossPct > 1) lColor = 'warn';
+                        lossEl.className = 'stat-value ' + lColor;
+                        lossEl.innerHTML = lossPct + '<span class="stat-unit">%</span>';
+                    }
+                }
+                prevPacketsReceived = packetsReceived;
+                prevPacketsLost = packetsLost;
+
+                // Codec
+                if (codecName) {
+                    const codecEl = document.getElementById('statCodec');
+                    codecEl.textContent = codecName.replace('audio/', '').toUpperCase();
+                    codecEl.className = 'stat-value good';
+                }
+
+                // Bitrate
+                if (prevTimestamp > 0 && timestamp > prevTimestamp) {
+                    const deltaSec = (timestamp - prevTimestamp) / 1000;
+                    const deltaBytes = bytesReceived - prevBytesReceived;
+                    const bitrateKbps = ((deltaBytes * 8) / deltaSec / 1000).toFixed(0);
+                    const brEl = document.getElementById('statBitrate');
+                    brEl.innerHTML = bitrateKbps + '<span class="stat-unit">kbps</span>';
+                }
+                prevBytesReceived = bytesReceived;
+                prevTimestamp = timestamp;
+
+            } catch (e) {
+                // silently ignore stats errors
+            }
+        }
+
+        // --- Disconnect ---
+        function disconnect() {
+            if (statsIntervalId) clearInterval(statsIntervalId);
+            statsIntervalId = null;
+            if (animFrameId) cancelAnimationFrame(animFrameId);
+            if (audioCtx) audioCtx.close();
+            if (pc) pc.close();
+            if (ws) ws.close();
+            pc = null;
+            ws = null;
+            audioCtx = null;
+            analyserL = null;
+            analyserR = null;
+            prevBytesReceived = 0;
+            prevTimestamp = 0;
+            prevPacketsReceived = 0;
+            prevPacketsLost = 0;
+            setStatus('wsStatus', 'disconnected', 'Desconectado');
+            setStatus('rtcStatus', 'disconnected', 'Desconectado');
+            setStatus('audioStatus', 'disconnected', 'Sem áudio');
+            document.getElementById('meterL').style.height = '0%';
+            document.getElementById('meterR').style.height = '0%';
+            document.getElementById('statsCard').style.display = 'none';
+            document.getElementById('btnConnect').style.display = '';
+            document.getElementById('btnDisconnect').style.display = 'none';
+            addLog('Desconectado');
+        }
+    </script>
+</body>
+</html>Z
