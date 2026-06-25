@@ -1,2 +1,5 @@
 teste.*
 stream.sdp
+__pycache__/
+*.pyc
+*.pyo
